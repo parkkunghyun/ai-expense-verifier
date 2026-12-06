@@ -47,8 +47,20 @@ def parse_excel(xlsx_path: Path):
         amount = ws.cell(row=row_num, column=10).value
 
         if item_no and description and amount:
-            date_match = re.match(r"(\d{8})", description)
-            date_str = date_match.group(1) if date_match else ""
+            date_str = ""
+            date_cell = ws.cell(row=row_num, column=3).value
+            if date_cell:
+                import datetime
+                if isinstance(date_cell, datetime.datetime):
+                    date_str = date_cell.strftime("%Y%m%d")
+                elif isinstance(date_cell, str):
+                    dm = re.search(r"(\d{4})[.\-/]?(\d{2})[.\-/]?(\d{2})", date_cell)
+                    if dm:
+                        date_str = dm.group(1) + dm.group(2) + dm.group(3)
+            if not date_str:
+                dm = re.match(r"(\d{8})", str(description))
+                if dm:
+                    date_str = dm.group(1)
             items.append({
                 "no": item_no,
                 "description": description,
@@ -67,7 +79,7 @@ def image_to_base64(file_path: str) -> str:
     if ext == ".pdf":
         doc = pymupdf.open(file_path)
         page = doc[0]
-        pix = page.get_pixmap(dpi=200)
+        pix = page.get_pixmap(dpi=300)
         img_bytes = pix.tobytes("png")
         doc.close()
         return base64.b64encode(img_bytes).decode("utf-8")
@@ -84,9 +96,16 @@ def extract_receipt_amount(file_path: str):
 
     prompt = """이 영수증/증빙 이미지에서 다음 정보를 JSON으로 추출해주세요:
 - "유형": 영수증 종류 (예: "KTX", "택시", "숙박", "교통비", "통행료", "기타")
-- "금액": 총 결제/영수 금액 (숫자만, 원 단위)
-- "날짜": 이용/결제 날짜
+- "금액": 최종 실결제 금액 (숫자만, 원 단위)
+- "날짜": 이용/결제 날짜 (YYYYMMDD 형식, 예: "20261119")
 - "상세": 간단한 설명 (출발지→도착지, 숙소명 등)
+
+중요 규칙:
+1. "금액"은 반드시 최종 실결제 금액이어야 합니다. 부가세 포함 총액이 아닌 실결제액, 할인 후 금액을 추출하세요.
+2. 여러 금액이 보이면: 합계/총액/결제금액/카드승인금액 > 개별항목금액. "합계"나 "총"이 붙은 금액을 선택하세요.
+3. 네이버 지도 캡처의 경우: "연료비" 항목의 금액을 추출하세요 (통행료 아님).
+4. 날짜를 반드시 YYYYMMDD 8자리로 통일하세요. 예: 2026.11.19 → "20261119", 26/11/19 → "20261119"
+
 JSON만 반환해주세요."""
 
     response = client.chat.completions.create(
@@ -356,7 +375,7 @@ def get_receipt(session_id, filename):
     if ext == ".pdf":
         doc = pymupdf.open(str(file_path))
         page = doc[0]
-        pix = page.get_pixmap(dpi=200)
+        pix = page.get_pixmap(dpi=300)
         img_bytes = pix.tobytes("png")
         doc.close()
         return send_file(BytesIO(img_bytes), mimetype="image/png")

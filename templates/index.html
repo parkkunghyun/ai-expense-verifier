@@ -300,6 +300,28 @@
   .spinner { display: inline-block; width: 14px; height: 14px; border: 2px solid #e5e7eb; border-top-color: #2563eb; border-radius: 50%; animation: spin 0.6s linear infinite; }
   @keyframes spin { to { transform: rotate(360deg); } }
   .hidden { display: none !important; }
+
+  /* Verify overlay */
+  .verify-overlay {
+    position: absolute; inset: 0; z-index: 10;
+    background: rgba(255,255,255,0.85); backdrop-filter: blur(2px);
+    display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 16px;
+  }
+  .verify-overlay .vo-spinner {
+    width: 36px; height: 36px;
+    border: 3px solid #e2e8f0; border-top-color: #2563eb;
+    border-radius: 50%; animation: spin 0.7s linear infinite;
+  }
+  .verify-overlay .vo-text { font-size: 14px; font-weight: 600; color: #1e293b; }
+  .verify-overlay .vo-sub { font-size: 12px; color: #64748b; }
+  .verify-overlay .vo-progress {
+    width: 200px; height: 4px; background: #e2e8f0; border-radius: 2px; overflow: hidden; margin-top: 4px;
+  }
+  .verify-overlay .vo-fill {
+    height: 100%; background: #2563eb; border-radius: 2px;
+    transition: width 0.3s ease;
+  }
 </style>
 </head>
 <body>
@@ -429,7 +451,13 @@
 </div>
 
 <!-- Main View -->
-<div class="main hidden" id="mainView">
+<div class="main hidden" id="mainView" style="position:relative">
+  <div class="verify-overlay hidden" id="verifyOverlay">
+    <div class="vo-spinner"></div>
+    <div class="vo-text" id="voText">AI 검증 중...</div>
+    <div class="vo-sub" id="voSub">영수증을 분석하고 있습니다</div>
+    <div class="vo-progress"><div class="vo-fill" id="voFill" style="width:0%"></div></div>
+  </div>
   <div class="left-panel">
     <div class="panel-header">
       <h2 id="panelTitle">지출 항목</h2>
@@ -756,8 +784,8 @@ function showImage(index) {
   const title = document.getElementById('imageTitle');
   const counter = document.getElementById('imageCounter');
 
-  zoomLevel = 1;
-  document.getElementById('zoomLabel').textContent = '100%';
+  zoomLevel = 0.5;
+  document.getElementById('zoomLabel').textContent = '50%';
 
   title.textContent = item.description;
   counter.textContent = `${index + 1} / ${items.length}`;
@@ -768,7 +796,7 @@ function showImage(index) {
     viewer.innerHTML = `
       <div class="image-container">
         <img id="receiptImg" src="/api/receipt/${sessionId}/${encodeURIComponent(item.receipt_file)}" alt="${item.description}"
-             onload="drawAnnotations()">
+             onload="applyZoom();drawAnnotations()">
         <canvas id="annotCanvas"></canvas>
       </div>`;
     bar.style.display = 'block';
@@ -1113,11 +1141,30 @@ async function verifyCurrent() {
   }
 }
 
+function showOverlay(text, sub) {
+  const ov = document.getElementById('verifyOverlay');
+  ov.classList.remove('hidden');
+  document.getElementById('voText').textContent = text || 'AI 검증 중...';
+  document.getElementById('voSub').textContent = sub || '';
+  document.getElementById('voFill').style.width = '0%';
+}
+
+function updateOverlay(text, sub, pct) {
+  if (text) document.getElementById('voText').textContent = text;
+  if (sub) document.getElementById('voSub').textContent = sub;
+  if (pct !== undefined) document.getElementById('voFill').style.width = pct + '%';
+}
+
+function hideOverlay() {
+  document.getElementById('verifyOverlay').classList.add('hidden');
+}
+
 async function verifyAll() {
   if (!apiKeySet || !items.length || !sessionId) return;
 
   const btn = document.getElementById('verifyAllBtn');
   btn.disabled = true;
+  showOverlay('AI 검증 준비 중...', '영수증을 분석합니다');
 
   // 파일명이 엑셀 description과 정확히 일치하는 항목 판별
   const exactMatched = items.filter(i => i.has_receipt && i.status === 'pending' && allReceipts.indexOf(i.receipt_file) === -1);
@@ -1138,6 +1185,8 @@ async function verifyAll() {
     btn.textContent = '상세 검증 중...';
     for (const item of phase1Items) {
       done++;
+      const pct = Math.round((done / total) * 100);
+      updateOverlay('상세 검증 중...', `${item.description} (${done}/${total})`, pct);
       document.getElementById('footerProgress').textContent = `검증 ${done}/${total}`;
       try {
         const res = await fetch('/api/verify-item', {
@@ -1175,6 +1224,8 @@ async function verifyAll() {
     const extractions = [];
     for (const fname of phase2Receipts) {
       done++;
+      const pct = Math.round((done / total) * 100);
+      updateOverlay('영수증 금액 추출 중...', `${fname} (${done}/${total})`, pct);
       document.getElementById('footerProgress').textContent = `영수증 분석 ${done}/${total}: ${fname}`;
       try {
         const res = await fetch('/api/extract-receipt', {
@@ -1190,21 +1241,41 @@ async function verifyAll() {
     }
 
     btn.textContent = '매칭 중...';
+    updateOverlay('금액·날짜 매칭 중...', '최적 조합을 찾고 있습니다', 95);
     const usedExt = new Set();
     const pendingPhase2 = phase2Items.filter(i => i.status === 'pending' || i.status === 'no-file');
+
+    function normalizeDate(d) {
+      if (!d) return '';
+      const s = String(d).replace(/[.\-\/\s]/g, '');
+      const m8 = s.match(/(\d{8})/);
+      if (m8) return m8[1];
+      const m6 = s.match(/(\d{6})/);
+      if (m6) return '20' + m6[1];
+      return '';
+    }
+
+    function matchScore(item, ext) {
+      const amtDiff = Math.abs(item.amount - Number(ext.금액 || 0));
+      const itemDate = normalizeDate(item.date);
+      const extDate = normalizeDate(ext.날짜);
+      const dateMatch = itemDate && extDate && itemDate === extDate;
+      return amtDiff - (dateMatch ? 1000000 : 0);
+    }
+
     const sorted = [...pendingPhase2].sort((a, b) => {
-      const aDiffs = extractions.filter(e => !usedExt.has(e.filename)).map(e => Math.abs(a.amount - Number(e.금액 || 0)));
-      const bDiffs = extractions.filter(e => !usedExt.has(e.filename)).map(e => Math.abs(b.amount - Number(e.금액 || 0)));
-      return Math.min(...(aDiffs.length ? aDiffs : [Infinity])) - Math.min(...(bDiffs.length ? bDiffs : [Infinity]));
+      const aScores = extractions.filter(e => !usedExt.has(e.filename)).map(e => matchScore(a, e));
+      const bScores = extractions.filter(e => !usedExt.has(e.filename)).map(e => matchScore(b, e));
+      return Math.min(...(aScores.length ? aScores : [Infinity])) - Math.min(...(bScores.length ? bScores : [Infinity]));
     });
 
     for (const item of sorted) {
       let bestMatch = null;
-      let bestDiff = Infinity;
+      let bestScore = Infinity;
       for (const ext of extractions) {
         if (usedExt.has(ext.filename)) continue;
-        const diff = Math.abs(item.amount - Number(ext.금액 || 0));
-        if (diff < bestDiff) { bestDiff = diff; bestMatch = ext; }
+        const score = matchScore(item, ext);
+        if (score < bestScore) { bestScore = score; bestMatch = ext; }
       }
       if (bestMatch) {
         usedExt.add(bestMatch.filename);
@@ -1213,22 +1284,29 @@ async function verifyAll() {
         const dotIdx = bestMatch.filename.lastIndexOf('.');
         item.receipt_ext = dotIdx >= 0 ? '.' + bestMatch.filename.substring(dotIdx + 1).toLowerCase() : '';
 
-        const isMatch = bestDiff === 0 || bestDiff <= item.amount * 0.02;
+        const amtDiff = Math.abs(item.amount - Number(bestMatch.금액 || 0));
+        const itemDate = normalizeDate(item.date);
+        const extDate = normalizeDate(bestMatch.날짜);
+        const dateMatched = itemDate && extDate && itemDate === extDate;
+
+        const isMatch = amtDiff === 0 || amtDiff <= item.amount * 0.02;
         item.ai_result = {
           유형: bestMatch.유형 || '기타',
           금액: Number(bestMatch.금액 || 0),
           날짜: bestMatch.날짜 || '',
           상세: bestMatch.상세 || '',
           match: isMatch,
-          confidence: bestDiff === 0 ? 'high' : (bestDiff <= item.amount * 0.05 ? 'high' : 'low'),
+          confidence: (amtDiff === 0 || (amtDiff <= item.amount * 0.05 && dateMatched)) ? 'high' : (amtDiff <= item.amount * 0.05 ? 'high' : 'low'),
+          날짜일치: dateMatched,
         };
-        item.status = isMatch ? 'match' : (bestDiff <= item.amount * 0.1 ? 'uncertain' : 'mismatch');
+        item.status = isMatch ? 'match' : (amtDiff <= item.amount * 0.1 ? 'uncertain' : 'mismatch');
       }
     }
     renderItems();
     if (selectedIndex >= 0) showImage(selectedIndex);
   }
 
+  hideOverlay();
   btn.disabled = false;
   btn.textContent = '전체 검증';
 
