@@ -1,0 +1,9 @@
+.env
+.git
+.gitignore
+.claude
+__pycache__
+uploads
+test
+*.pyc
+README.md

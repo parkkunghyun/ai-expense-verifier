@@ -90,7 +90,7 @@ def extract_receipt_amount(file_path: str):
 JSON만 반환해주세요."""
 
     response = client.chat.completions.create(
-        model="gpt-4o-mini",
+        model="gpt-4o",
         messages=[{
             "role": "user",
             "content": [
@@ -201,7 +201,7 @@ JSON으로 반환: {{"유형": "기타", "금액": 숫자, "내용": "설명", "
 JSON만 반환해주세요."""
 
     response = client.chat.completions.create(
-        model="gpt-4o-mini",
+        model="gpt-4o",
         messages=[
             {
                 "role": "user",
